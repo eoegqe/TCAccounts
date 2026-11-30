@@ -539,7 +539,7 @@ try{await env.TC.prepare("UPDATE users SET bio=?,avatar_url=?,banner_url=?,displ
 }
 if(url.pathname==="/api/oauth/connected"&&request.method==="GET"){
 const u=await session(request,env);if(!u)return firstPartyJson(request,{error:"not_authenticated"},401);
-try{const rows=await env.TC.prepare("SELECT c.client_id,c.name,t.scope,MAX(t.created_at) AS authorized_at,COALESCE(m.app_type,'application') AS app_type,COALESCE(m.verified,0) AS verified,COALESCE(l.access_level,'full') AS access_level FROM oauth_tokens t JOIN oauth_clients c ON c.client_id=t.client_id LEFT JOIN oauth_client_metadata m ON m.client_id=c.client_id LEFT JOIN oauth_connection_levels l ON l.client_id=c.client_id AND l.user_id=t.user_id WHERE t.user_id=? AND t.revoked_at IS NULL AND t.expires_at>? GROUP BY c.client_id,c.name,t.scope,m.app_type,m.verified,l.access_level ORDER BY authorized_at DESC").bind(u.user_id,new Date().toISOString()).all();return firstPartyJson(request,{applications:rows.results||[]})}catch(e){return firstPartyJson(request,{error:"connected_apps_unavailable"},503)}
+try{const rows=await env.TC.prepare("SELECT c.client_id,c.name,k.scopes_json AS scope,k.updated_at AS authorized_at,COALESCE(m.app_type,'application') AS app_type,COALESCE(m.verified,0) AS verified,COALESCE(l.access_level,'full') AS access_level FROM oauth_user_consents k JOIN oauth_clients c ON c.client_id=k.client_id LEFT JOIN oauth_client_metadata m ON m.client_id=c.client_id LEFT JOIN oauth_connection_levels l ON l.client_id=c.client_id AND l.user_id=k.user_id WHERE k.user_id=? ORDER BY k.updated_at DESC").bind(u.user_id).all();return firstPartyJson(request,{applications:rows.results||[]})}catch(e){return firstPartyJson(request,{error:"connected_apps_unavailable"},503)}
 }
 if(url.pathname.startsWith("/api/oauth/connected/")&&url.pathname.endsWith("/access")&&request.method==="PATCH"){
 const u=await session(request,env);if(!u)return firstPartyJson(request,{error:"not_authenticated"},401);
@@ -552,13 +552,25 @@ const app=await env.TC.prepare("SELECT m.app_type FROM oauth_client_metadata m J
 if(app?.app_type!=="plugin")return firstPartyJson(request,{error:"not_a_plugin"},403);
 const connected=await env.TC.prepare("SELECT 1 FROM oauth_tokens WHERE user_id=? AND client_id=? LIMIT 1").bind(u.user_id,id).first();
 if(!connected)return firstPartyJson(request,{error:"not_connected"},404);
-await env.TC.prepare("INSERT INTO oauth_connection_levels(user_id,client_id,access_level,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,client_id) DO UPDATE SET access_level=excluded.access_level,updated_at=excluded.updated_at").bind(u.user_id,id,level,new Date().toISOString()).run();
-return firstPartyJson(request,{success:true,client_id:id,access_level:level});
+const now=new Date().toISOString();
+const active=await env.TC.prepare("SELECT t.token_hash,t.scope,COALESCE(b.scopes,t.scope) AS baseline FROM oauth_tokens t LEFT JOIN oauth_token_scope_baselines b ON b.token_hash=t.token_hash WHERE t.user_id=? AND t.client_id=? AND t.revoked_at IS NULL").bind(u.user_id,id).all();
+const commands=[env.TC.prepare("INSERT INTO oauth_connection_levels(user_id,client_id,access_level,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id,client_id) DO UPDATE SET access_level=excluded.access_level,updated_at=excluded.updated_at").bind(u.user_id,id,level,now)];
+for(const t of active.results||[]){
+  commands.push(env.TC.prepare("INSERT INTO oauth_token_scope_baselines(token_hash,scopes) VALUES(?,?) ON CONFLICT(token_hash) DO NOTHING").bind(t.token_hash,t.baseline));
+  if(level==="none")commands.push(env.TC.prepare("UPDATE oauth_tokens SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL").bind(now,t.token_hash));
+  else commands.push(env.TC.prepare("UPDATE oauth_tokens SET scope=? WHERE token_hash=? AND revoked_at IS NULL").bind(effectivePluginScopes(t.baseline.split(" "),"plugin",level).join(" "),t.token_hash));
+}
+await env.TC.batch(commands);
+return firstPartyJson(request,{success:true,client_id:id,access_level:level,reconnect_required:level==="none"});
 }catch(e){console.error("OAuth plugin access change failed:",String(e?.message||e));return firstPartyJson(request,{error:"access_update_failed"},503)}
 }
 if(url.pathname.startsWith("/api/oauth/connected/")&&request.method==="DELETE"){const u=await session(request,env);if(!u)return firstPartyJson(request,{error:"not_authenticated"},401);
 const id=decodeURIComponent(url.pathname.slice("/api/oauth/connected/".length));
-try{const result=await env.TC.prepare("UPDATE oauth_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL").bind(new Date().toISOString(),u.user_id,id).run();return firstPartyJson(request,{success:true,revoked:Number(result.meta?.changes||0)})}catch(e){return firstPartyJson(request,{error:"revoke_unavailable"},503)}
+try{const results=await env.TC.batch([
+env.TC.prepare("UPDATE oauth_tokens SET revoked_at=? WHERE user_id=? AND client_id=? AND revoked_at IS NULL").bind(new Date().toISOString(),u.user_id,id),
+env.TC.prepare("DELETE FROM oauth_user_consents WHERE user_id=? AND client_id=?").bind(u.user_id,id),
+env.TC.prepare("DELETE FROM oauth_connection_levels WHERE user_id=? AND client_id=?").bind(u.user_id,id)
+]);return firstPartyJson(request,{success:true,revoked:Number(results[0]?.meta?.changes||0)})}catch(e){return firstPartyJson(request,{error:"revoke_unavailable"},503)}
 }
 if(url.pathname==="/api/oauth/clients"&&request.method==="GET"){
 try{const u=await session(request,env);if(!u)return json({error:"not_authenticated"},401);if(Number(u.user_id)!==1)return json({error:"forbidden",message:"Connected application management is reserved for TC Accounts user ID 1."},403);const rows=await env.TC.prepare("SELECT c.client_id,c.name,c.redirect_uris_json,c.scopes_json,c.created_at,COALESCE(m.app_type,'application') AS app_type,COALESCE(m.verified,0) AS verified FROM oauth_clients c LEFT JOIN oauth_client_metadata m ON m.client_id=c.client_id WHERE c.owner_user_id=1 ORDER BY c.created_at DESC").all();return json({clients:(rows.results||[]).map(c=>({...c,redirect_uris:JSON.parse(c.redirect_uris_json),scopes:JSON.parse(c.scopes_json)}))})}catch(e){console.error("OAuth client list failed:",String(e?.message||e));return json({error:"oauth_not_ready",message:"OAuth database migration must be applied first."},503)}}
