@@ -1,0 +1,15 @@
+name = "tc-account-api"
+main = "worker.js"
+compatibility_date = "2026-11-30"
+workers_dev = false
+preview_urls = false
+routes = [
+  { pattern = "api.theegget.com/mcp*", zone_name = "theegget.com" },
+  { pattern = "api.theegget.com/.well-known/oauth-protected-resource*", zone_name = "theegget.com" },
+  { pattern = "api.theegget.com/v1/me*", zone_name = "theegget.com" }
+]
+
+[[d1_databases]]
+binding = "TC"
+database_name = "tc"
+database_id = "fd0e9d90-b443-4002-8378-f0d817fb415b"
