@@ -134,6 +134,8 @@ export default function App() {
   const [messageType, setMessageType] = useState("info");
   const [path, setPath] = useState(window.location.pathname);
   const [oauthClients, setOauthClients] = useState([]);
+  const [connectedApps, setConnectedApps] = useState([]);
+  const [accessBusy, setAccessBusy] = useState("");
   const [accountSlots, setAccountSlots] = useState([]);
   const [accountSlotsBusy, setAccountSlotsBusy] = useState(false);
   const [clientName, setClientName] = useState(() => getRegistrationDefaults().name);
@@ -187,6 +189,15 @@ export default function App() {
     if (!user || !isOwnerAccount(user) || pagePath(path) !== "/accounts" && !pagePath(path).startsWith("/accounts/")) return;
     request("/tcadmin/role-preview").then(result => setAdminPreviewRole(result.preview_role || "")).catch(() => setAdminPreviewRole(""));
   }, [user?.id, path]);
+
+  useEffect(() => {
+    if (!user || pagePath(path) !== "/auth") return;
+    let active=true;
+    request("/oauth/connected").then(result=>{if(active)setConnectedApps(result.applications||[]);}).catch(error=>{
+      if(active){setConnectedApps([]);setMessage(error.message||"Could not load connected apps.");setMessageType("error");}
+    });
+    return()=>{active=false;};
+  },[user?.id,path]);
 
   useEffect(() => {
     if (!user || !isOwnerAccount(user) || pagePath(path) !== "/auth") return;
@@ -491,6 +502,16 @@ export default function App() {
     } finally { setAdminPreviewBusy(false); }
   }
 
+  async function changePluginAccess(clientId,level) {
+    setAccessBusy(clientId);setMessage("");
+    try{
+      const result=await request("/oauth/connected/"+encodeURIComponent(clientId)+"/access",{method:"PATCH",body:JSON.stringify({access_level:level})});
+      setConnectedApps(items=>items.map(app=>app.client_id===clientId?{...app,access_level:result.access_level}:app));
+      setMessage("Plugin access updated.");setMessageType("info");
+    }catch(error){setMessage(error.message||"Could not change plugin access.");setMessageType("error");}
+    finally{setAccessBusy("");}
+  }
+
   async function deleteOAuthClient(clientId) {
     if (!window.confirm("Revoke and delete this application? Its existing tokens will no longer be usable.")) return;
     try {
@@ -503,6 +524,22 @@ export default function App() {
       setMessageType("error");
     }
   }
+
+  const connectedPanel = <div className="oauth-client-list">
+    {connectedApps.length===0?<p className="muted">No active OAuth connections.</p>:connectedApps.map(app=><div className="oauth-client" key={app.client_id+":"+app.scope}>
+      <strong>{app.name} {Number(app.verified)===1?<span title="Reviewed by TC staff" style={{color:"#79b7ff"}}>✓ Verified</span>:null}</strong>
+      <small>{app.app_type==="plugin"?"Connected plugin":"Connected application"}</small>
+      {app.app_type==="plugin"&&<label className="field"><span>Access level</span>
+        <select value={app.access_level||"full"} disabled={accessBusy===app.client_id} onChange={event=>changePluginAccess(app.client_id,event.target.value)}>
+          <option value="none">No access</option>
+          <option value="read">Read only</option>
+          <option value="write">Read and profile write</option>
+          <option value="full">Full authorized access</option>
+        </select>
+        <small>Never grants permissions you did not originally authorize. Changes apply to existing tokens immediately.</small>
+      </label>}
+    </div>)}
+  </div>;
 
   const feedback = message && <p className={`message ${messageType}`} role="status">{message}</p>;
 
@@ -518,15 +555,19 @@ export default function App() {
 
         {authPage && user && !isOwnerAccount(user) ? (
           <>
-            <h1>Access restricted</h1>
-            <p className="muted">Connected application management is reserved for TC Accounts user ID 1.</p>
+            <h1>Connected applications</h1>
+            <p className="muted">Manage the access levels of plugins connected to your TC identity.</p>
             <a className="button secondary" href={slotPath("/accounts", activeSlot)}>Back to account <span>↗</span></a>
+            {connectedPanel}
+            {feedback}
           </>
         ) : authPage && user && isOwnerAccount(user) ? (
           <>
             <h1>Connected applications</h1>
             <p className="muted">Manage apps that can request permission to use your TC identity. When you open this page from an app link, its name and HTTPS redirect URL are filled in for you; review them and register the app below.</p>
             <a className="button secondary" href={slotPath("/accounts", activeSlot)}>Back to account <span>↗</span></a>
+            <h2 className="section-title">Your connections</h2>
+            {connectedPanel}
             <h2 className="section-title">Register an application</h2>
             <form onSubmit={createOAuthClient}>
               <TextField label="Application name" value={clientName} onChange={event => setClientName(event.target.value)} placeholder="Eggser Control Center" minLength={2} maxLength={80} />
@@ -538,7 +579,7 @@ export default function App() {
             <div className="oauth-client-list">
               {oauthClients.length === 0 ? <p className="muted">No applications registered yet.</p> : oauthClients.map(client => (
                 <div className="oauth-client" key={client.client_id}>
-                  <strong>{client.name}</strong><small>Client ID</small><code>{client.client_id}</code><small>Redirect URLs</small>
+                  <strong>{client.name} {Number(client.verified)===1?<span title="Reviewed by TC staff" style={{color:"#79b7ff"}}>✓ Verified</span>:null}</strong><small>{client.app_type==="plugin"?"Plugin":"Application"}</small><small>Client ID</small><code>{client.client_id}</code><small>Redirect URLs</small>
                   {(client.redirect_uris || []).map(uri => <code key={uri}>{uri}</code>)}
                   <small>Permissions: {(client.scopes || []).join(", ")}</small>
                   <button type="button" className="text-button danger" onClick={() => deleteOAuthClient(client.client_id)}>Revoke application</button>
