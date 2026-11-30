@@ -53,19 +53,28 @@ async function readBody(req) {
 function record(x){return x!==null && typeof x==="object" && !Array.isArray(x);}
 
 const activeGrant = ` FROM oauth_tokens t JOIN oauth_clients c ON c.client_id=t.client_id
-  JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.revoked_at IS NULL
+  JOIN users u ON u.id=t.user_id
+  LEFT JOIN oauth_client_metadata m ON m.client_id=t.client_id
+  LEFT JOIN oauth_connection_levels l ON l.client_id=t.client_id AND l.user_id=t.user_id
+  WHERE t.token_hash=? AND t.revoked_at IS NULL
   AND t.expires_at>? AND u.status='active' AND u.role<>0`;
 async function authorize(req, db, resource) {
   const auth=req.headers.get("Authorization");
   const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(auth||"")?.[1];
   if(!token)throw challenge(resource,!!auth);
   const key=await resourceHash("token",resource,token);
-  const row=await db.prepare(`SELECT t.scope,c.scopes_json,u.id AS account_id,u.username,u.display_name,
+  const row=await db.prepare(`SELECT t.scope,c.scopes_json,COALESCE(m.app_type,\'application\') AS app_type,COALESCE(l.access_level,\'full\') AS access_level,u.id AS account_id,u.username,u.display_name,
     u.bio,u.avatar_url,u.banner_url,u.email,u.created_at,u.status,u.verified,u.locale,
     u.preferences_json AS preferences`+activeGrant).bind(key,new Date().toISOString()).first();
   if(!row)throw challenge(resource,true);
   const configured=JSON.parse(row.scopes_json);
-  const scopes=row.scope.split(" ").filter(s=>supported.includes(s)&&configured.includes(s));
+  let scopes=row.scope.split(" ").filter(s=>supported.includes(s)&&configured.includes(s));
+  if(row.app_type==="plugin"){
+    if(row.access_level==="none")scopes=[];
+    else if(row.access_level==="read")scopes=scopes.filter(s=>!s.endsWith(".write"));
+    else if(row.access_level==="write")scopes=scopes.filter(s=>s!=="account.preferences.write");
+  }
+  if(!scopes.length)throw challenge(resource,true);
   return {key,row,scopes};
 }
 function visibleFields(scopes) {
@@ -101,7 +110,8 @@ async function operate(name,args,grant,db,resource){
     if(!grant.scopes.includes("profile.write"))throw challenge(resource,true,"profile.write");
     const patch=validatePatch(args),fields=Object.keys(patch),now=new Date().toISOString();
     const where=activeGrant+` AND instr(' '||t.scope||' ',' profile.write ')>0
-      AND EXISTS(SELECT 1 FROM json_each(c.scopes_json) WHERE value='profile.write')`;
+      AND EXISTS(SELECT 1 FROM json_each(c.scopes_json) WHERE value='profile.write')
+      AND (COALESCE(m.app_type,'application')<>'plugin' OR COALESCE(l.access_level,'full') IN ('write','full'))`;
     const changes=await db.prepare("UPDATE users SET "+fields.map(f=>f+"=?").join(",")+
       ",updated_at=? WHERE id=(SELECT u.id"+where+")").bind(...Object.values(patch),now,grant.key,now).run();
     if(changes.meta.changes!==1)throw challenge(resource,true);
