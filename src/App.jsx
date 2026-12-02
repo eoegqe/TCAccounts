@@ -135,6 +135,7 @@ export default function App() {
   const [path, setPath] = useState(window.location.pathname);
   const [oauthClients, setOauthClients] = useState([]);
   const [connectedApps, setConnectedApps] = useState([]);
+  const [connectionsLoaded, setConnectionsLoaded] = useState(false);
   const [accessBusy, setAccessBusy] = useState("");
   const [accountSlots, setAccountSlots] = useState([]);
   const [accountSlotsBusy, setAccountSlotsBusy] = useState(false);
@@ -193,8 +194,8 @@ export default function App() {
   useEffect(() => {
     if (!user || Number(user.role) === 0 || !(pagePath(path) === "/auth" || pagePath(path) === "/accounts" || pagePath(path).startsWith("/accounts/"))) return;
     let active=true;
-    request("/oauth/connected").then(result=>{if(active)setConnectedApps(result.applications||[]);}).catch(error=>{
-      if(active){setConnectedApps([]);setMessage(error.message||"Could not load connected apps.");setMessageType("error");}
+    request("/oauth/connected").then(result=>{if(active){setConnectedApps(result.applications||[]);setConnectionsLoaded(true);}}).catch(error=>{
+      if(active){setConnectionsLoaded(false);setConnectedApps([]);setMessage(error.message||"Could not load connected apps.");setMessageType("error");}
     });
     return()=>{active=false;};
   },[user?.id,path]);
@@ -526,7 +527,7 @@ export default function App() {
   }
 
   const connectedPanel = <div className="oauth-client-list">
-    {connectedApps.length===0?<p className="muted">No active OAuth connections.</p>:connectedApps.map(app=><div className="oauth-client" key={app.client_id+":"+app.scope}>
+    {!connectionsLoaded?<p className="muted">Connection information unavailable or loading.</p>:connectedApps.length===0?<p className="muted">No active OAuth connections.</p>:connectedApps.map(app=><div className="oauth-client" key={app.client_id+":"+app.scope}>
       <strong>{app.name} {Number(app.verified)===1?<span title="Reviewed by TC staff" style={{color:"#79b7ff"}}>✓ Verified</span>:null}</strong>
       <small>{app.app_type==="plugin"?"Connected plugin":"Connected application"}</small><small>Authorized permissions: {Array.isArray(app.scope) ? app.scope.join(", ") : app.scope || "Not returned by server"}</small>
       {app.app_type==="plugin"&&<label className="field"><span>Access level</span>
