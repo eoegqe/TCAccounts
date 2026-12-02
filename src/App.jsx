@@ -191,7 +191,7 @@ export default function App() {
   }, [user?.id, path]);
 
   useEffect(() => {
-    if (!user || pagePath(path) !== "/auth") return;
+    if (!user || Number(user.role) === 0 || !(pagePath(path) === "/auth" || pagePath(path) === "/accounts" || pagePath(path).startsWith("/accounts/"))) return;
     let active=true;
     request("/oauth/connected").then(result=>{if(active)setConnectedApps(result.applications||[]);}).catch(error=>{
       if(active){setConnectedApps([]);setMessage(error.message||"Could not load connected apps.");setMessageType("error");}
@@ -528,7 +528,7 @@ export default function App() {
   const connectedPanel = <div className="oauth-client-list">
     {connectedApps.length===0?<p className="muted">No active OAuth connections.</p>:connectedApps.map(app=><div className="oauth-client" key={app.client_id+":"+app.scope}>
       <strong>{app.name} {Number(app.verified)===1?<span title="Reviewed by TC staff" style={{color:"#79b7ff"}}>✓ Verified</span>:null}</strong>
-      <small>{app.app_type==="plugin"?"Connected plugin":"Connected application"}</small>
+      <small>{app.app_type==="plugin"?"Connected plugin":"Connected application"}</small><small>Authorized permissions: {Array.isArray(app.scope) ? app.scope.join(", ") : app.scope || "Not returned by server"}</small>
       {app.app_type==="plugin"&&<label className="field"><span>Access level</span>
         <select value={app.access_level||"full"} disabled={accessBusy===app.client_id} onChange={event=>changePluginAccess(app.client_id,event.target.value)}>
           <option value="none">No access</option>
@@ -638,7 +638,7 @@ export default function App() {
               }}>Profile</button>
               <button className={accountSection === "security" ? "selected" : ""} onClick={() => setAccountSection("security")}>Security</button>
               {isOwnerAccount(user) && <button className={accountSection === "developer" ? "selected" : ""} onClick={() => setAccountSection("developer")}>Developer</button>}
-              <a href={slotPath("/auth", activeSlot)}>Connected apps ↗</a>
+              <button className={accountSection === "privacy" ? "selected" : ""} onClick={() => setAccountSection("privacy")}>Privacy</button><a href={slotPath("/auth", activeSlot)}>Connected apps ↗</a>
             </nav>
             {accountSection === "profile" && <section className="security-section"><h2 className="section-title">Public profile</h2><form onSubmit={saveProfile}><TextField label="Display name" value={profileDraft.display_name} onChange={event=>setProfileDraft({...profileDraft,display_name:event.target.value})} maxLength={80} placeholder={user.username}/><label className="field"><span>Biography (500 characters max)</span><textarea rows={4} maxLength={500} value={profileDraft.bio} onChange={event=>setProfileDraft({...profileDraft,bio:event.target.value})}/></label><TextField label="Avatar image URL (HTTPS)" value={profileDraft.avatar_url} onChange={event=>setProfileDraft({...profileDraft,avatar_url:event.target.value})} placeholder="https://example.com/avatar.png"/><TextField label="Banner image URL (HTTPS)" value={profileDraft.banner_url} onChange={event=>setProfileDraft({...profileDraft,banner_url:event.target.value})} placeholder="https://example.com/banner.png"/><TextField label="Language preference" value={profileDraft.locale} onChange={event=>setProfileDraft({...profileDraft,locale:event.target.value})} maxLength={20}/><button className="button" type="submit" disabled={profileBusy}>{profileBusy?"Saving…":"Save profile"}</button></form></section>}
             {accountSection === "security" && (
@@ -676,7 +676,8 @@ export default function App() {
                 </form>
               </div>
             )}
-            {accountSection === "overview" && <p className="muted">Your TC identity can be used with applications that support Sign in with TC.</p>}
+            {accountSection === "overview" && <section className="security-section"><h2 className="section-title">Service dashboard</h2><p className="muted">Open your TC services. Links do not imply that you have registered with each service.</p><div className="oauth-client-list">{[["Theegget's Social","https://social.theegget.com"],["TC Chat","https://chat.theegget.com"],["TC Sites","https://sites.theegget.com"],["TC Dev","https://dev.theegget.com"]].map(([name,url])=><a key={url} className="button secondary" href={url}>{name} ↗</a>)}</div><button className="button secondary" onClick={()=>setAccountSection("privacy")}>Review connected applications</button></section>}
+            {accountSection === "privacy" && <section className="security-section"><h2 className="section-title">Privacy center</h2><p className="muted">Review authorized application permissions and manage plugin access.</p>{connectedPanel}<h2 className="section-title">Download profile information</h2><p className="muted">This export includes the displayed profile fields only, not a complete account archive.</p><button className="button secondary" onClick={()=>{const fields=["id","username","email","display_name","bio","avatar_url","banner_url","locale","created_at","status"];const data=Object.fromEntries(fields.filter(key=>Object.hasOwn(user,key)).map(key=>[key,user[key]]));const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));const link=document.createElement("a");link.href=url;link.download="tc-profile.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}>Download profile JSON</button></section>}
             {accountSection === "developer" && isOwnerAccount(user) && <section className="security-section"><h2 className="section-title">TC Admin role preview</h2><p className="muted">Choose which role TC Admin displays when you open it. This is a visual preview for your Owner account only. It never changes your real role or server permissions.</p><label className="field"><span>Act as role</span><select value={adminPreviewRole} disabled={adminPreviewBusy} onChange={event => saveAdminPreviewRole(event.target.value)}><option value="">5 · Owner (actual role)</option>{Object.entries(ROLE_LABELS).filter(([id]) => Number(id) !== 5).map(([id,label]) => <option key={id} value={id}>{id} · {label}</option>)}</select></label></section>}
             <button className="button secondary" disabled={busy} onClick={logout}>{busy ? "Signing out…" : "Sign out"} <span>↗</span></button>
             {feedback}
