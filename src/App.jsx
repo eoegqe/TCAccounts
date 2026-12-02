@@ -1,3 +1,5 @@
+import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import { AccountSecurityControls, PrivacyControls, ServiceDashboard } from "./AccountControls.jsx";
 import { useEffect, useState } from "react";
 
 const API = "/api";
@@ -100,7 +102,8 @@ function slotPath(pathname, slot) {
 async function request(path, options = {}, slotOverride) {
   const slot = slotOverride === undefined ? accountSlotFromPath(window.location.pathname) : Number(slotOverride);
   const suffix = slot >= 2 ? "/u" + slot : "";
-  const response = await fetch(API + path + suffix, {
+  const [pathname, query] = path.split("?");
+  const response = await fetch(API + pathname + suffix + (query ? "?" + query : ""), {
     ...options,
     credentials: "same-origin",
     headers: { "content-type": "application/json", ...options.headers }
@@ -126,6 +129,8 @@ export default function App() {
   const [identifier, setIdentifier] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState("");
   const [resetToken, setResetToken] = useState(() => new URLSearchParams(window.location.search).get("reset_token") || "");
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -245,11 +250,29 @@ export default function App() {
 
   function changeMode(nextMode) {
     setMode(nextMode);
+    setUseRecovery(false);
+    setRecoveryCode("");
     setPassword("");
     setMessage("");
     setChallengeId("");
     setVerificationCode("");
     if (nextMode !== "reset") setResetToken("");
+  }
+
+  async function loginWithPasskey() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const {nonce,options} = await request("/account/passkeys/authentication/options",{method:"POST",body:"{}"});
+      const response = await startAuthentication({optionsJSON:options});
+      await request("/account/passkeys/authentication/finish",{method:"POST",body:JSON.stringify({nonce,response})});
+      window.location.assign(consumeReturnTo(getReturnTo()) || slotPath("/accounts",activeSlot));
+    } catch (error) {
+      setMessage(error.message);
+      setMessageType("error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(event) {
@@ -295,7 +318,7 @@ export default function App() {
       }
       const result = mode === "register"
         ? await request("/register", { method: "POST", body: JSON.stringify({ username: identifier.trim(), email: email.trim(), password }) })
-        : await request("/login", { method: "POST", body: JSON.stringify({ identifier: identifier.trim(), password }) });
+        : await request("/login", { method: "POST", body: JSON.stringify({ identifier: identifier.trim(), password, ...(useRecovery ? {recovery_code:recoveryCode} : {}) }) });
       setPassword("");
       if (result.requires_email_verification) {
         setChallengeId(result.challenge_id);
@@ -526,6 +549,22 @@ export default function App() {
     }
   }
 
+  async function disconnectApplication(app) {
+    if (!window.confirm("Disconnect " + app.name + " and revoke its access?")) return;
+    setAccessBusy(app.client_id);
+    try {
+      await request("/oauth/connected/" + encodeURIComponent(app.client_id),{method:"DELETE"});
+      setConnectedApps(items => items.filter(item => item.client_id !== app.client_id));
+      setMessage(app.name + " was disconnected.");
+      setMessageType("info");
+    } catch (error) {
+      setMessage(error.message);
+      setMessageType("error");
+    } finally {
+      setAccessBusy("");
+    }
+  }
+
   const connectedPanel = <div className="oauth-client-list">
     {!connectionsLoaded?<p className="muted">Connection information unavailable or loading.</p>:connectedApps.length===0?<p className="muted">No active OAuth connections.</p>:connectedApps.map(app=><div className="oauth-client" key={app.client_id+":"+app.scope}>
       <strong>{app.name} {Number(app.verified)===1?<span title="Reviewed by TC staff" style={{color:"#79b7ff"}}>✓ Verified</span>:null}</strong>
@@ -539,6 +578,7 @@ export default function App() {
         </select>
         <small>Never grants permissions you did not originally authorize. Changes apply to existing tokens immediately.</small>
       </label>}
+      <button className="button secondary" disabled={accessBusy===app.client_id} onClick={()=>disconnectApplication(app)}>Disconnect</button>
     </div>)}
   </div>;
 
@@ -677,8 +717,9 @@ export default function App() {
                 </form>
               </div>
             )}
-            {accountSection === "overview" && <section className="security-section"><h2 className="section-title">Service dashboard</h2><p className="muted">Open your TC services. Links do not imply that you have registered with each service.</p><div className="oauth-client-list">{[["Theegget's Social","https://social.theegget.com"],["TC Chat","https://chat.theegget.com"],["TC Sites","https://sites.theegget.com"],["TC Dev","https://dev.theegget.com"]].map(([name,url])=><a key={url} className="button secondary" href={url}>{name} ↗</a>)}</div><button className="button secondary" onClick={()=>setAccountSection("privacy")}>Review connected applications</button></section>}
-            {accountSection === "privacy" && <section className="security-section"><h2 className="section-title">Privacy center</h2><p className="muted">Review authorized application permissions and manage plugin access.</p>{connectedPanel}<h2 className="section-title">Download profile information</h2><p className="muted">This export includes the displayed profile fields only, not a complete account archive.</p><button className="button secondary" onClick={()=>{const fields=["id","username","email","display_name","bio","avatar_url","banner_url","locale","created_at","status"];const data=Object.fromEntries(fields.filter(key=>Object.hasOwn(user,key)).map(key=>[key,user[key]]));const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));const link=document.createElement("a");link.href=url;link.download="tc-profile.json";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}>Download profile JSON</button></section>}
+            {accountSection === "security" && <AccountSecurityControls request={request} emailVerification={Boolean(Number(user.email_2fa_enabled))} onSignOut={()=>window.location.assign(slotPath("/login",activeSlot))} />}
+            {accountSection === "overview" && <ServiceDashboard request={request} />}
+            {accountSection === "privacy" && <section className="security-section"><h2 className="section-title">Privacy center</h2><p className="muted">Manage your profile privacy and application authorizations.</p><PrivacyControls request={request} />{connectedPanel}</section>}
             {accountSection === "developer" && isOwnerAccount(user) && <section className="security-section"><h2 className="section-title">TC Admin role preview</h2><p className="muted">Choose which role TC Admin displays when you open it. This is a visual preview for your Owner account only. It never changes your real role or server permissions.</p><label className="field"><span>Act as role</span><select value={adminPreviewRole} disabled={adminPreviewBusy} onChange={event => saveAdminPreviewRole(event.target.value)}><option value="">5 · Owner (actual role)</option>{Object.entries(ROLE_LABELS).filter(([id]) => Number(id) !== 5).map(([id,label]) => <option key={id} value={id}>{id} · {label}</option>)}</select></label></section>}
             <button className="button secondary" disabled={busy} onClick={logout}>{busy ? "Signing out…" : "Sign out"} <span>↗</span></button>
             {feedback}
@@ -691,8 +732,11 @@ export default function App() {
               {mode === "verify" || mode === "verify-register" ? <TextField label="Six-digit verification code" value={verificationCode} onChange={event => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="000000" inputMode="numeric" autoComplete="one-time-code" maxLength={6} minLength={6} /> : mode === "register" ? <TextField label="Username" value={identifier} onChange={event => setIdentifier(event.target.value)} placeholder="Choose a username" autoComplete="username" minLength={3} /> : mode === "login" ? <TextField label="Username or email" value={identifier} onChange={event => setIdentifier(event.target.value)} placeholder="Enter username or email" autoComplete="username" /> : mode === "forgot" ? <TextField label="Email address" type="email" value={identifier} onChange={event => setIdentifier(event.target.value)} placeholder="you@example.com" autoComplete="email" required /> : null}
               {mode === "register" && <TextField label="Email address" type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" />}
               {(mode === "login" || mode === "register" || mode === "reset") && <TextField label={mode === "reset" ? "New password" : "Password"} type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder={mode === "register" || mode === "reset" ? "At least 12 characters" : "Enter your password"} autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={mode === "login" ? undefined : 12} required />}
+              {mode === "login" && useRecovery && <TextField label="Recovery code" value={recoveryCode} onChange={event=>setRecoveryCode(event.target.value)} autoComplete="off" required />}
               <button className="button" type="submit" disabled={busy}>{busy ? "Please wait…" : mode === "register" ? "Send verification code" : mode === "forgot" ? "Send reset link" : mode === "reset" ? "Reset password" : mode === "verify" ? "Verify and sign in" : mode === "verify-register" ? "Verify email and create account" : "Sign in"} <span>→</span></button>
             </form>
+            {mode === "login" && <p className="switch-copy"><button type="button" disabled={busy} onClick={()=>{setUseRecovery(!useRecovery);setRecoveryCode("");}}>{useRecovery ? "Use email verification" : "Use a recovery code"}</button></p>}
+            {mode === "login" && browserSupportsWebAuthn() && <button className="button secondary" disabled={busy} type="button" onClick={loginWithPasskey}>Sign in with a passkey</button>}
             {feedback}
             {mode !== "verify" && mode !== "verify-register" && <p className="switch-copy">{mode === "register" ? "Already have an account?" : mode === "forgot" || mode === "reset" ? "Remembered your password?" : "New to Theegget Creations?"} <button type="button" onClick={() => changeMode(mode === "register" || mode === "forgot" || mode === "reset" ? "login" : "register")}>{mode === "register" ? "Sign in instead" : mode === "forgot" || mode === "reset" ? "Back to sign in" : "Create an account"}</button></p>}
             {(mode === "verify" || mode === "verify-register") && <p className="switch-copy"><button type="button" onClick={() => changeMode("login")}>Cancel and return to sign in</button></p>}
